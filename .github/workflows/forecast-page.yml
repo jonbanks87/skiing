@@ -40,7 +40,7 @@ jobs:
 
       - name: Generate plots and page
         working-directory: snotel
-        run: python snotel_simple.py --no-email
+        run: python snotel_simple.py --no-show
 
       - name: Collect page files
         run: |

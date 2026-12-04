@@ -2,11 +2,13 @@
 import pandas as pd
 import requests
 import urllib3
-import sys
+import argparse
 import urllib3
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
+from matplotlib.collections import LineCollection
+from labellines import labelLine, labelLines
 pd.options.mode.chained_assignment = None
 from datetime import datetime, timedelta
 import re
@@ -16,19 +18,24 @@ import matplotlib as mpl
 from timezonefinder import TimezoneFinder
 import pytz
 from suntime import Sun
-from email.message import EmailMessage
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
-from email.mime.base import MIMEBase
-from email import encoders
-import smtplib
-import ssl
-import os
+from pathlib import Path
 import html
 from urllib.parse import quote
 
 
 tab10 = plt.get_cmap('tab10')
+
+snow_ratio_colors = [
+    '#d73027', '#2454a4', '#d3d3d3',
+]
+density_norm = plt.Normalize(1,30, clip = True)
+density_cmap = mpl.colors.LinearSegmentedColormap.from_list('snow_ratio', snow_ratio_colors)
+density_cmap.set_bad('black')
+
+parser = argparse.ArgumentParser(description='Generate weather charts and preview the website locally.')
+parser.add_argument('--no-show', action='store_true', help='Generate the website without opening a browser.')
+args = parser.parse_args()
+output_dir = Path(__file__).resolve().parent
 
 ##################### Functions #####################
 
@@ -66,6 +73,48 @@ def parse_time_period2(time_string):
     end_time = pd.to_datetime(time_list[0]) + pd.Timedelta(time_list[1])
     start_time = pd.to_datetime(time_list[0])
     return start_time,end_time
+
+def get_hourly_accumulation(amount_df, column):
+    hourly_values = []
+    for _, row in amount_df.iterrows():
+        duration_hours = (row['endTime'] - row['startTime']).total_seconds() / (60*60)
+        amount_per_hour = row['value'] / duration_hours if pd.notna(row['value']) else np.nan
+        for i in range(int(duration_hours)):
+            hourly_values.append([row['startTime'] + timedelta(hours=i), amount_per_hour])
+    hourly_df = pd.DataFrame(hourly_values, columns=['startTime', column])
+    hourly_df['startTime'] = pd.to_datetime(hourly_df['startTime'], utc = True).dt.tz_localize(None)
+    return hourly_df
+
+def plot_brushstroke(axis, times, values, color_values, norm, cmap, label = None, utc_times = None):
+    points = np.column_stack((mdates.date2num(times), values))
+    color_values = np.asarray(color_values, dtype = float)
+    interval_times = pd.DatetimeIndex(utc_times if utc_times is not None else times)
+    gaps = interval_times[1:] - interval_times[:-1]
+    valid_points = np.isfinite(points).all(axis = 1)
+    valid_intervals = (gaps > pd.Timedelta(0)) & (gaps <= pd.Timedelta(hours = 1))
+    valid_intervals &= valid_points[:-1] & valid_points[1:]
+    # Subdivide each hourly interval for smooth color transitions along the stroke.
+    path = np.linspace(points[:-1], points[1:], 33, axis = 1)[valid_intervals]
+    segments = np.stack((path[:, :-1], path[:, 1:]), axis = 2).reshape(-1, 2, 2)
+    stroke_colors = np.linspace(color_values[:-1], color_values[1:], 32, axis = 1)[valid_intervals]
+    stroke_colors[~(np.isfinite(color_values[:-1]) & np.isfinite(color_values[1:]))[valid_intervals]] = np.nan
+    stroke = LineCollection(segments, array = stroke_colors.ravel(), norm = norm, cmap = cmap, linewidths = 5, capstyle = 'round', joinstyle = 'round', label = label)
+    stroke.update_scalarmappable()
+    axis.add_collection(stroke)
+    axis.xaxis_date()
+    axis.autoscale_view()
+    return stroke
+
+def label_line_near_right(line, label, position = 0.9, ha = 'center'):
+    values = line.get_ydata()
+    label_segments = np.flatnonzero(np.isfinite(values[:-1]) & np.isfinite(values[1:]))
+    if not label_segments.size:
+        print(f'No valid line segment to label for {label}.')
+        return
+    label_index = label_segments[int(position * len(label_segments))]
+    times = line.get_xdata(orig = False)
+    label_time = (times[label_index] + times[label_index + 1]) / 2
+    return labelLine(line, x = label_time, label = label, color = line.get_color(), fontsize = 8, align = True, ha = ha, zorder = 3)
 
 def get_snotel_df(SiteName, years = 'recent'):
     SiteID = site_df.loc[SiteName]['snotel_sitenumber']
@@ -205,6 +254,11 @@ def write_web_page(site_summaries, path = 'index.html'):
     # Writes a phone friendly page showing the saved plots. Published to GitHub Pages by .github/workflows/forecast-page.yml
     updated = datetime.now().astimezone()
     version = updated.strftime('%Y%m%d%H%M') # Added to image links so phones don't show a cached copy of the previous plots
+    ratio_gradient = ', '.join(snow_ratio_colors)
+    ratio_ticks = ''.join(
+        f'<span style="left: {(value - density_norm.vmin) / (density_norm.vmax - density_norm.vmin) * 100:g}%">{value:g}</span>'
+        for value in [density_norm.vmin, 5, 10, 15, 20, 25, density_norm.vmax]
+    )
     nav = []
     sections = []
     for name, summary in site_summaries.items():
@@ -231,10 +285,22 @@ New Snow since yesterday: {summary['new_snow_24h']} inches</p>
 body {{ font-family: system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 0 12px 40px; }}
 img {{ width: 100%; height: auto; display: block; margin: 8px 0; }}
 h2 {{ margin-top: 32px; }}
+.ratio-key {{ max-width: 650px; margin: 12px 0 24px; }}
+.ratio-gradient {{ height: 18px; border: 1px solid #777; background: linear-gradient(to right, {ratio_gradient}); }}
+.ratio-ticks {{ position: relative; height: 1.5em; font-size: 0.85em; }}
+.ratio-ticks span {{ position: absolute; transform: translateX(-50%); }}
+.ratio-ticks span:first-child {{ transform: none; }}
+.ratio-ticks span:last-child {{ transform: translateX(-100%); }}
 </style>
 </head>
 <body>
 <h1>Snow Report</h1>
+<div class="ratio-key" role="img" aria-label="Snowfall to precipitation ratio, {density_norm.vmin:g} to {density_norm.vmax:g}">
+<div>Snow / precipitation ratio</div>
+<div class="ratio-gradient"></div>
+<div class="ratio-ticks">{ratio_ticks}</div>
+<small>Black: no precipitation or ratio unavailable</small>
+</div>
 <p>Updated {updated.strftime('%a %b %d, %I:%M %p %Z')}</p>
 <p>{' | '.join(nav)}</p>
 {chr(10).join(sections)}
@@ -244,30 +310,21 @@ h2 {{ margin-top: 32px; }}
     with open(path, 'w', encoding = 'utf-8') as page_file:
         page_file.write(page)
 
-noaa_df_dict = {}
-snotel_df_dict = {}
 site_summary_dict = {}
 ############## Import Sites ##############
 
-snotel_sites_df = pd.read_csv('snotel_sites.csv') # From https://wcc.sc.egov.usda.gov/nwcc/yearcount?network=sntl&state=&counttype=statelist
+snotel_sites_df = pd.read_csv(output_dir / 'snotel_sites.csv') # From https://wcc.sc.egov.usda.gov/nwcc/yearcount?network=sntl&state=&counttype=statelist
 snotel_sites_df[['name','number']] = snotel_sites_df['site_name'].apply(lambda x: pd.Series(split_name_num(x)))
 snotel_sites_df.set_index('name', inplace= True)
 
-site_df = pd.read_csv('sites.csv')
+site_df = pd.read_csv(output_dir / 'sites.csv')
 site_df[['snotel_sitename','snotel_sitenumber','state','snotel_lat','snotel_lon']] = site_df.apply(lambda x: get_nearest_snotel_site(x['name'],x['lat'],x['lon']), axis = 1)
 site_df.set_index('name', inplace = True)
 if int(site_df.index.value_counts().max()) > 1:
     raise ValueError('Duplicate Entries in sites.csv file. All names must be unique')
 
 ########### Get Snotel Data and Plot ##############
-# all_sites = ['Longmont', 'Bear Lake', 'Caribou', 'Cameron Pass','Berthoud Pass', 'Ouray', 'Red Mountain Pass']
-all_sites = []
-# email_sites = ['Bear Lake', 'Longmont','Brainard', 'Berthoud Pass']
-email_sites = ['Longmont', 'Bear Lake', 'Caribou', 'Cameron Pass','Berthoud Pass', 'Ouray', 'Red Mountain Pass']
-# email_sites = ['Bear Lake']
-for SiteName in email_sites:
-    if SiteName not in all_sites:
-        all_sites.append(SiteName)
+all_sites = ['Longmont', 'Bear Lake', 'Caribou', 'Cameron Pass','Berthoud Pass', 'Ouray', 'Red Mountain Pass']
 for SiteName in all_sites:
     SiteID = site_df.loc[SiteName]['snotel_sitenumber']
     human_snotel_url = f'https://wcc.sc.egov.usda.gov/nwcc/site?sitenum={SiteID}'
@@ -300,7 +357,7 @@ for SiteName in all_sites:
     # hourly_forecast_df['startTime'] = pd.to_datetime(hourly_forecast_df['startTime']) # This just quit working
     hourly_forecast_df['startTime'] = pd.to_datetime(hourly_forecast_df['startTime'], utc = True)
     hourly_forecast_df['startTime'] = hourly_forecast_df['startTime'].dt.tz_localize(None) # Remove time zone since snowfall data doesn't have a timezone
-    hourly_forecast_df['endTime'] = pd.to_datetime(hourly_forecast_df['endTime'])
+    hourly_forecast_df['endTime'] = pd.to_datetime(hourly_forecast_df['endTime'], utc = True)
 
 
 
@@ -322,12 +379,17 @@ for SiteName in all_sites:
             continue
         
     snowfall_df = pd.json_normalize(grid_data_json['properties']['snowfallAmount']['values'])
+    precipitation_df = pd.json_normalize(grid_data_json['properties']['quantitativePrecipitation']['values'])
     skycover_df = pd.json_normalize(grid_data_json['properties']['skyCover']['values'])
     precip_prob_df = pd.json_normalize(grid_data_json['properties']['probabilityOfPrecipitation']['values'])
 
     print('     Parsing snowfall data')
     snowfall_df['startTime'] = snowfall_df['validTime'].apply(lambda x: parse_time_period2(x)[0])
     snowfall_df['endTime'] = snowfall_df['validTime'].apply(lambda x: parse_time_period2(x)[1])
+
+    print('     Parsing precipitation data')
+    precipitation_df['startTime'] = precipitation_df['validTime'].apply(lambda x: parse_time_period2(x)[0])
+    precipitation_df['endTime'] = precipitation_df['validTime'].apply(lambda x: parse_time_period2(x)[1])
 
     print('     Parsing skycover data')
     skycover_df['startTime'] = skycover_df['validTime'].apply(lambda x: parse_time_period2(x)[0])
@@ -341,23 +403,17 @@ for SiteName in all_sites:
 
     # Getting hourly snowfall and merging with main df
     print("     Generating hourly snowfall data")
-    hourly_snowfall_df = pd.DataFrame(columns = ['startTime','snowfall_mm'])
-    for line in snowfall_df.iterrows():
-        snowfall = line[1]['value']
-        start_time = line[1]['startTime']
-        end_time = line[1]['endTime']
-        duration_hours = (end_time-start_time).total_seconds()/(60*60)
-        snowfall_per_hour = snowfall/duration_hours
-        for i in range(int(duration_hours)):
-            hourly_snowfall_df.loc[len(hourly_snowfall_df)] = [start_time + timedelta(hours = i), snowfall_per_hour]
-
-    hourly_snowfall_df['startTime'] = pd.to_datetime(hourly_snowfall_df['startTime'])
-    hourly_snowfall_df['startTime'] = hourly_snowfall_df['startTime'].dt.tz_localize(None) # Remove time zone since snowfall data doesn't have a timezone
+    hourly_snowfall_df = get_hourly_accumulation(snowfall_df, 'snowfall_mm')
+    hourly_precipitation_df = get_hourly_accumulation(precipitation_df, 'precipitation_mm')
 
     noaa_df = hourly_snowfall_df.merge(hourly_forecast_df, on = 'startTime', how = 'inner')
+    noaa_df = noaa_df.merge(hourly_precipitation_df, on = 'startTime', how = 'left')
 
     noaa_df['snowfall_in'] = noaa_df['snowfall_mm'] / 25.4
     noaa_df['total_snowfall_in'] = noaa_df['snowfall_in'].cumsum() # Sums all previous snowfall amounts to give total snowfall
+    noaa_df['precipitation_in'] = noaa_df['precipitation_mm'] / 25.4
+    noaa_df['total_precipitation_in'] = noaa_df['precipitation_in'].cumsum()
+    noaa_df['snow_precip_ratio'] = noaa_df['snowfall_in'] / noaa_df['precipitation_in'].where(noaa_df['precipitation_in'] > 0)
     noaa_df['windSpeed_mph'] = noaa_df['windSpeed'].apply(lambda x: float(x.split(' ')[0]))
 
     print('Calculating Wind Direction')
@@ -380,15 +436,12 @@ for SiteName in all_sites:
     tf = TimezoneFinder()
     timezone_str = tf.timezone_at(lat=lat, lng=lon)
     timezone = pytz.timezone(timezone_str)
-    dt = datetime.now()
-    timezone_diff = timezone.utcoffset(dt)
 
-    # timezone_diff = timedelta(hours = 6)
     for df in [noaa_df,skycover_df, precip_prob_df]:
-        df['startTime_utc'] = df['startTime']
-        df['endTime_utc'] = df['endTime']
-        df['startTime_local'] = df['startTime_utc'] + timezone_diff
-        df['endTime_local'] = df['endTime_utc'] + timezone_diff
+        df['startTime_utc'] = pd.to_datetime(df['startTime'], utc = True)
+        df['endTime_utc'] = pd.to_datetime(df['endTime'], utc = True)
+        df['startTime_local'] = df['startTime_utc'].dt.tz_convert(timezone).dt.tz_localize(None)
+        df['endTime_local'] = df['endTime_utc'].dt.tz_convert(timezone).dt.tz_localize(None)
 
     #Interpolating precip prob df
     precip_prob_df_simple = pd.DataFrame(columns = ['time_local','value'])
@@ -401,19 +454,18 @@ for SiteName in all_sites:
 
     ### Sunrise and Sunset ####
     sun_df = pd.DataFrame(columns = ['date','sunrise','sunset','next_sunrise'])
-    for date in noaa_df.startTime_local.dt.date.unique():
-        sun = Sun(lat, lon)
-        
-        sunrise_time = (sun.get_local_sunrise_time(date) + timezone_diff).time()
-        sunrise = datetime.combine(date,sunrise_time)
-        sunset_time = (sun.get_local_sunset_time(date) + timezone_diff).time()
-        sunset = datetime.combine(date,sunset_time)
-        next_sunrise = sun.get_local_sunrise_time(date + timedelta(days = 1)) + timezone_diff
+    sun = Sun(lat, lon)
+    first_sun_date = noaa_df['startTime_local'].min().date() - timedelta(days = 1)
+    last_sun_date = noaa_df['startTime_local'].max().date()
+    for date in pd.date_range(first_sun_date, last_sun_date).date:
+        sunrise = sun.get_sunrise_time(date).astimezone(timezone).replace(tzinfo = None)
+        sunset = sun.get_sunset_time(date).astimezone(timezone).replace(tzinfo = None)
+        next_sunrise = sun.get_sunrise_time(date + timedelta(days = 1)).astimezone(timezone).replace(tzinfo = None)
         sun_df.loc[len(sun_df)] = [date, sunrise, sunset, next_sunrise]
 
-    today = datetime.today()
-    tomorrow = datetime.today() + timedelta(days = 1)
-    two_days = datetime.today() + timedelta(days = 2)
+    today = datetime.now(timezone).replace(tzinfo = None)
+    tomorrow = today + timedelta(days = 1)
+    two_days = today + timedelta(days = 2)
     noaa_df_24h = noaa_df[noaa_df['startTime_local'].between(today,tomorrow)]
     high_temp = noaa_df_24h['temperature'].max()
     low_temp = noaa_df_24h['temperature'].min()
@@ -421,8 +473,6 @@ for SiteName in all_sites:
     wind_direction = noaa_df_24h['windDirection'].mode()[0]
     total_snowfall = round(noaa_df_24h['total_snowfall_in'].max(),1)
 
-    noaa_df_dict[SiteName] = noaa_df
-    snotel_df_dict[SiteName] = snotel_df
     site_summary_dict[SiteName] = {'high_temp': high_temp,
                                    'low_temp': low_temp,
                                    'average_windspeed': average_windspeed,
@@ -437,18 +487,14 @@ for SiteName in all_sites:
     plot_me = True
     if plot_me == True:
         print("plotting")
-        fig, ax = plt.subplots(4, sharex=True)
-        fig.set_figwidth(10)
-        fig.set_figheight(7)
+        fig, ax = plt.subplots(4, sharex=True, figsize = (10, 7), layout = 'constrained', gridspec_kw = {'hspace': 0})
 
         min_time = noaa_df['startTime_local'].min()
         max_time = noaa_df['startTime_local'].max()
 
         temp_norm = plt.Normalize(22, 42)
 
-        # Use matplotlib's scatter rather than DataFrame.plot.scatter: pandas >= 3 puts a datetime
-        # x-axis in period ordinals, which the datetime-based plots below can't share.
-        temp_plot = ax[0].scatter(noaa_df['startTime_local'], noaa_df['temperature'], c = noaa_df['temperature'], cmap = 'coolwarm', norm = temp_norm)
+        temp_plot = plot_brushstroke(ax[0], noaa_df['startTime_local'], noaa_df['temperature'], noaa_df['temperature'], temp_norm, 'coolwarm', utc_times = noaa_df['startTime_utc'])
         ax[0].set_xlim(min_time, max_time)
         ax[0].set_ylabel('Temperature (F)')
         ax[0].scatter(x = sun_df.sunrise, y = [noaa_df['temperature'].min()-5 for n in range(len(sun_df))], marker='$\u263C$', c = 'gold')
@@ -456,17 +502,25 @@ for SiteName in all_sites:
 
 
 
-        snowfall_norm = plt.Normalize(0,0.5)
-        ax[1].scatter(noaa_df['startTime_local'], noaa_df['total_snowfall_in'], c = noaa_df['snowfall_in'], norm = snowfall_norm, cmap = 'viridis')
+        snowfall_plot = plot_brushstroke(ax[1], noaa_df['startTime_local'], noaa_df['total_snowfall_in'], noaa_df['snow_precip_ratio'], density_norm, density_cmap, label = 'Accumulated snowfall', utc_times = noaa_df['startTime_utc'])
+        snowfall_plot.set_zorder(4)
+        precipitation_line, = ax[1].plot(noaa_df['startTime_local'], noaa_df['total_precipitation_in'], c = tab10(0), label = 'Accumulated precipitation')
         ax[1].set_xlim(min_time, max_time)
-        ax[1].set_ylabel('Snowfall (in)')
+        ax[1].set_ylabel('Accumulation (in)')
 
         ax11 = ax[1].twinx()
-        noaa_df.plot(x = 'startTime_local', y = 'snowfall_in', ax = ax11, xlim = (min_time, max_time), c = tab10(1), x_compat=True, alpha = 0.3, legend = False, label = 'Snowfall Rate')
-        ax11.set_ylabel('Snowfall Rate (in/hour)')
-        ax11.fill_between(noaa_df['startTime_local'], noaa_df['snowfall_in'], 0, color=tab10(1), alpha=0.3)
-        from labellines import labelLine, labelLines
-        labelLines(ax11.get_lines(), zorder=2.5, align = True, xvals = [0.5], yoffsets=[0.15])
+        ax11.set_zorder(ax[1].get_zorder() + 1)
+        ax11.patch.set_visible(False)
+        # Draw snowfall above both lines while keeping its accumulation-axis scale.
+        snowfall_plot.remove()
+        snowfall_plot.set_transform(ax[1].transData)
+        ax11.add_collection(snowfall_plot, autolim = False)
+        snowfall_rate_line, = ax11.plot(noaa_df['startTime_local'], noaa_df['snowfall_in'], c = '#ffb366', label = 'Snowfall Rate')
+        ax11.fill_between(noaa_df['startTime_local'], noaa_df['snowfall_in'], 0, color = '#ffb366', alpha = 0.12)
+        ax11.set_ylabel('Snowfall Rate (in/h)', color = '#ffb366')
+        ax11.tick_params(axis = 'y', labelcolor = '#ffb366')
+        label_line_near_right(precipitation_line, 'Precipitation', position = 0.8, ha = 'right')
+        label_line_near_right(snowfall_rate_line, 'Snowfall Rate')
 
         for axis in ax:
             plt.grid(True)
@@ -489,7 +543,7 @@ for SiteName in all_sites:
 
         ax22 = ax[2].twinx()
         # precip_prob_df_simple.plot(x = 'time_local', y = 'value', ax = ax[4], label = 'probabilityOfPrecipitation', c = '#a3a3a3', x_compat = True, legend = False)
-        ax22.fill_between(precip_prob_df_simple['time_local'], precip_prob_df_simple['value'], 0, color='none', alpha=0.3, hatch = 'OO', edgecolor='#005791')
+        ax22.fill_between(precip_prob_df_simple['time_local'], precip_prob_df_simple['value'], 0, facecolor = '#6bc9ff', alpha = 0.12, hatch = 'OO', edgecolor='#005791')
         # ax[4].fill_between(precip_prob_df_simple['time_local'], precip_prob_df_simple['value'], 100, color='#6bc9ff', alpha=0.3)
         ax22.set_ylabel('Precip (%)')
         ax22.set_ylim(0,100)
@@ -524,8 +578,7 @@ for SiteName in all_sites:
         print('New Snow since yesterday 12AM:',new_snow_24h, 'inches')
 
         fig.suptitle(f'Weather for {SiteName}')
-        fig.set_tight_layout('tight')
-        fig.subplots_adjust(hspace=0)
+        fig.colorbar(snowfall_plot, ax = ax, label = 'Snow / precip ratio', ticks = [1, 10, 20, 30], fraction = 0.025, pad = 0.08, shrink = 0.25, aspect = 10, anchor = (0, 2/3))
         plt.grid(True)
         date_format = mdates.DateFormatter('%Y-%m-%d')  # Specify the desired format
 
@@ -533,81 +586,15 @@ for SiteName in all_sites:
 
 
         ########### Unique to Snotel_Simple.py ###########
-        fig.savefig(f'daily_forecast_{SiteName}.png',dpi = 300)
-        fig2.savefig(f'daily_snotel_report_{SiteName}.png',dpi = 300)
+        fig.savefig(output_dir / f'daily_forecast_{SiteName}.png',dpi = 300)
+        fig2.savefig(output_dir / f'daily_snotel_report_{SiteName}.png',dpi = 300)
+        plt.close(fig)
+        plt.close(fig2)
 
-write_web_page(site_summary_dict)
+page_path = output_dir / 'index.html'
+write_web_page(site_summary_dict, page_path)
 
-# Run with --no-email to only make the plots and web page (this is how GitHub runs it)
-email = '--no-email' not in sys.argv
-
-for SiteName in email_sites:
-    if email == True:
-        noaa_df = noaa_df_dict[SiteName]
-        snotel_df = snotel_df_dict[SiteName]
-    
-
-
-        
-        email_sender = 'snowbanks.weather@gmail.com'
-        # Password is stored in environment variable for security
-        # To set the environment variable, in CmdPrompt use:
-        # set snowbanks_password=yourpasswordhere
-        # In PowerShell, "set" does not create an environment variable. Use one of:
-        # $env:snowbanks_password = 'yourpasswordhere'   (this terminal only)
-        # [Environment]::SetEnvironmentVariable('snowbanks_password', 'yourpasswordhere', 'User')   (permanent, then open a new terminal)
-        # In the google account, this seems to need to be an App Password, not the regular account password
-        # I couldn't navigate to this, but if I went to myaccount.google.com, I searched for "App Passwords" and it took me to the right place
-        # If you change your google password, you will need to make a new App Password
-        email_password = os.getenv('snowbanks_password')
-        if not email_password:
-            # Without this check Gmail just drops the connection during login (SMTPServerDisconnected)
-            raise ValueError('Environment variable snowbanks_password is not set, so the report email cannot be sent. The plots were still saved.')
-        email_receiver = 'jon.banks.87@gmail.com'
-
-
-        def send_emails(email_list):
-            for person in email_list:
-                body = f'''
-                    NOAA Forecast: {human_noaa_url}
-                    Snotel: {human_snotel_url}
-                    High: {high_temp} F
-                    Low: {low_temp} F
-                    Wind: {average_windspeed} mph {wind_direction}
-                    Predicted Snowfall: {total_snowfall} inches
-                    New Snow: {new_snow_24h} inches
-                    '''
-                msg = MIMEMultipart()
-                msg['From'] = email_sender
-                msg['To'] = person
-                date = datetime.today().strftime('%Y-%m-%d')
-                msg['Subject'] = f'{SiteName} Daily Snow Report for {date}'
-                msg.attach(MIMEText(body, 'plain'))
-
-                for filename in [f'daily_forecast_{SiteName}.png', f'daily_snotel_report_{SiteName}.png']:
-                    # filename = 'daily_forecast.png'
-                    attachment = open(filename, 'rb')
-                    attachment_package = MIMEBase('application', 'octed-stream')
-                    attachment_package.set_payload((attachment).read())
-                    encoders.encode_base64(attachment_package)
-                    attachment_package.add_header('Content-Disposition', 'attachment; filename= ' + filename)
-                    msg.attach(attachment_package)
-                
-                text = msg.as_string()
-
-                print('Connecting to server...')
-                TIE_server = smtplib.SMTP('smtp.gmail.com', 587)
-                TIE_server.starttls()
-                TIE_server.login(email_sender, email_password)
-                print("Successfully connected to server")
-                print()
-
-                print(f"Sending email to: {person}")
-                TIE_server.sendmail(email_sender, person, text)
-                print(f'Email sent to: {person}')
-                print()
-            
-            TIE_server.quit()
-
-        send_emails([email_receiver])
-        # plt.show()
+print(f'Website saved to {page_path}')
+if not args.no_show:
+    if not webbrowser.open(page_path.as_uri()):
+        raise RuntimeError(f'Could not open a browser. Open {page_path} manually to view the charts.')
