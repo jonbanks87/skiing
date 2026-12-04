@@ -260,9 +260,10 @@ if int(site_df.index.value_counts().max()) > 1:
     raise ValueError('Duplicate Entries in sites.csv file. All names must be unique')
 
 ########### Get Snotel Data and Plot ##############
-# all_sites = ['Bear Lake', 'Longmont', 'Ouray','Cameron Pass','Berthoud Pass', 'Red Mountain Pass']
+# all_sites = ['Longmont', 'Bear Lake', 'Caribou', 'Cameron Pass','Berthoud Pass', 'Ouray', 'Red Mountain Pass']
 all_sites = []
-email_sites = ['Bear Lake', 'Longmont','Brainard', 'Berthoud Pass']
+# email_sites = ['Bear Lake', 'Longmont','Brainard', 'Berthoud Pass']
+email_sites = ['Longmont', 'Bear Lake', 'Caribou', 'Cameron Pass','Berthoud Pass', 'Ouray', 'Red Mountain Pass']
 # email_sites = ['Bear Lake']
 for SiteName in email_sites:
     if SiteName not in all_sites:
