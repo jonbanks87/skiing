@@ -1,0 +1,9 @@
+pandas==3.1.1
+numpy==2.5.5
+matplotlib==3.11.2
+matplotlib-label-lines==0.8.1
+requests==2.34.2
+urllib3==2.8.0
+timezonefinder==9.2.0
+pytz==2026.6
+suntime==1.4.0

@@ -1,0 +1,61 @@
+name: Publish forecast page
+
+on:
+  schedule:
+    # Every 3 hours. Times are UTC and GitHub can start scheduled runs several minutes late.
+    - cron: '17 */3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'snotel/**'
+      - '.github/workflows/forecast-page.yml'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      # The script works in local time, so make "now" Mountain Time instead of the runner's UTC.
+      TZ: America/Denver
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: snotel/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r snotel/requirements.txt
+
+      - name: Generate plots and page
+        working-directory: snotel
+        run: python snotel_simple.py --no-email
+
+      - name: Collect page files
+        run: |
+          mkdir _site
+          cp snotel/index.html snotel/daily_*.png _site/
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

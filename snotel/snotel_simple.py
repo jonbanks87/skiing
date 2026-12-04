@@ -24,6 +24,8 @@ from email import encoders
 import smtplib
 import ssl
 import os
+import html
+from urllib.parse import quote
 
 
 tab10 = plt.get_cmap('tab10')
@@ -199,8 +201,52 @@ def get_new_snow_and_df(SiteName):
     new_snow_24h = get_new_snow(snotel_df)
     return new_snow_24h
 
+def write_web_page(site_summaries, path = 'index.html'):
+    # Writes a phone friendly page showing the saved plots. Published to GitHub Pages by .github/workflows/forecast-page.yml
+    updated = datetime.now().astimezone()
+    version = updated.strftime('%Y%m%d%H%M') # Added to image links so phones don't show a cached copy of the previous plots
+    nav = []
+    sections = []
+    for name, summary in site_summaries.items():
+        anchor = re.sub(r'\W+', '-', name)
+        nav.append(f'<a href="#{anchor}">{html.escape(name)}</a>')
+        images = ''
+        for filename, label in [(f'daily_forecast_{name}.png', 'Forecast'), (f'daily_snotel_report_{name}.png', 'Snotel report')]:
+            image_url = f'{quote(filename)}?v={version}'
+            images += f'<a href="{image_url}"><img src="{image_url}" alt="{label} for {html.escape(name)}"></a>\n'
+        sections.append(f'''<section id="{anchor}">
+<h2>{html.escape(name)}</h2>
+<p>Next 24 hours: High {summary['high_temp']} F, Low {summary['low_temp']} F, Wind {summary['average_windspeed']} mph {summary['wind_direction']}<br>
+Predicted Snowfall: {summary['total_snowfall']} inches<br>
+New Snow since yesterday: {summary['new_snow_24h']} inches</p>
+<p><a href="{html.escape(summary['noaa_url'])}">NOAA Forecast</a> | <a href="{html.escape(summary['snotel_url'])}">Snotel</a> | <a href="{html.escape(summary['caic_url'])}">CAIC</a></p>
+{images}</section>''')
+    page = f'''<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snow Report</title>
+<style>
+body {{ font-family: system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 0 12px 40px; }}
+img {{ width: 100%; height: auto; display: block; margin: 8px 0; }}
+h2 {{ margin-top: 32px; }}
+</style>
+</head>
+<body>
+<h1>Snow Report</h1>
+<p>Updated {updated.strftime('%a %b %d, %I:%M %p %Z')}</p>
+<p>{' | '.join(nav)}</p>
+{chr(10).join(sections)}
+</body>
+</html>
+'''
+    with open(path, 'w', encoding = 'utf-8') as page_file:
+        page_file.write(page)
+
 noaa_df_dict = {}
 snotel_df_dict = {}
+site_summary_dict = {}
 ############## Import Sites ##############
 
 snotel_sites_df = pd.read_csv('snotel_sites.csv') # From https://wcc.sc.egov.usda.gov/nwcc/yearcount?network=sntl&state=&counttype=statelist
@@ -376,6 +422,15 @@ for SiteName in all_sites:
 
     noaa_df_dict[SiteName] = noaa_df
     snotel_df_dict[SiteName] = snotel_df
+    site_summary_dict[SiteName] = {'high_temp': high_temp,
+                                   'low_temp': low_temp,
+                                   'average_windspeed': average_windspeed,
+                                   'wind_direction': wind_direction,
+                                   'total_snowfall': total_snowfall,
+                                   'new_snow_24h': new_snow_24h,
+                                   'noaa_url': human_noaa_url,
+                                   'snotel_url': human_snotel_url,
+                                   'caic_url': f'https://avalanche.state.co.us/?lat={lat}&lng={lon}'}
 
     ########### Plotting ##################
     plot_me = True
@@ -480,7 +535,10 @@ for SiteName in all_sites:
         fig.savefig(f'daily_forecast_{SiteName}.png',dpi = 300)
         fig2.savefig(f'daily_snotel_report_{SiteName}.png',dpi = 300)
 
-email = True
+write_web_page(site_summary_dict)
+
+# Run with --no-email to only make the plots and web page (this is how GitHub runs it)
+email = '--no-email' not in sys.argv
 
 for SiteName in email_sites:
     if email == True:

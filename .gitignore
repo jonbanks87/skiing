@@ -1,4 +1,5 @@
 *.png
+snotel/index.html
 snotel/archive/
 *.pdf
 run_list/archive
