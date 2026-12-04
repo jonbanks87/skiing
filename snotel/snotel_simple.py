@@ -390,8 +390,10 @@ for SiteName in all_sites:
 
         temp_norm = plt.Normalize(22, 42)
 
-        temp_plot = noaa_df.plot.scatter(x = 'startTime_local', y = 'temperature', ax = ax[0], xlim = (min_time, max_time), c = 'temperature', cmap = 'coolwarm', norm = temp_norm)
-        ax[0].collections[0].colorbar.remove()
+        # Use matplotlib's scatter rather than DataFrame.plot.scatter: pandas >= 3 puts a datetime
+        # x-axis in period ordinals, which the datetime-based plots below can't share.
+        temp_plot = ax[0].scatter(noaa_df['startTime_local'], noaa_df['temperature'], c = noaa_df['temperature'], cmap = 'coolwarm', norm = temp_norm)
+        ax[0].set_xlim(min_time, max_time)
         ax[0].set_ylabel('Temperature (F)')
         ax[0].scatter(x = sun_df.sunrise, y = [noaa_df['temperature'].min()-5 for n in range(len(sun_df))], marker='$\u263C$', c = 'gold')
         ax[0].scatter(x = sun_df.sunset, y = [noaa_df['temperature'].min()-5 for n in range(len(sun_df))], marker='$\u263E$')
@@ -399,8 +401,8 @@ for SiteName in all_sites:
 
 
         snowfall_norm = plt.Normalize(0,0.5)
-        noaa_df.plot.scatter(x = 'startTime_local', y = 'total_snowfall_in', ax = ax[1], xlim = (min_time, max_time), c = 'snowfall_in', norm = snowfall_norm, cmap = 'viridis')
-        ax[1].collections[0].colorbar.remove()
+        ax[1].scatter(noaa_df['startTime_local'], noaa_df['total_snowfall_in'], c = noaa_df['snowfall_in'], norm = snowfall_norm, cmap = 'viridis')
+        ax[1].set_xlim(min_time, max_time)
         ax[1].set_ylabel('Snowfall (in)')
 
         ax11 = ax[1].twinx()
@@ -492,10 +494,16 @@ for SiteName in email_sites:
         # Password is stored in environment variable for security
         # To set the environment variable, in CmdPrompt use:
         # set snowbanks_password=yourpasswordhere
+        # In PowerShell, "set" does not create an environment variable. Use one of:
+        # $env:snowbanks_password = 'yourpasswordhere'   (this terminal only)
+        # [Environment]::SetEnvironmentVariable('snowbanks_password', 'yourpasswordhere', 'User')   (permanent, then open a new terminal)
         # In the google account, this seems to need to be an App Password, not the regular account password
         # I couldn't navigate to this, but if I went to myaccount.google.com, I searched for "App Passwords" and it took me to the right place
         # If you change your google password, you will need to make a new App Password
         email_password = os.getenv('snowbanks_password')
+        if not email_password:
+            # Without this check Gmail just drops the connection during login (SMTPServerDisconnected)
+            raise ValueError('Environment variable snowbanks_password is not set, so the report email cannot be sent. The plots were still saved.')
         email_receiver = 'jon.banks.87@gmail.com'
 
 
