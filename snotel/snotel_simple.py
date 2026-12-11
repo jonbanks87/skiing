@@ -324,7 +324,7 @@ if int(site_df.index.value_counts().max()) > 1:
     raise ValueError('Duplicate Entries in sites.csv file. All names must be unique')
 
 ########### Get Snotel Data and Plot ##############
-all_sites = ['Longmont', 'Bear Lake', 'Caribou', 'Cameron Pass','Berthoud Pass', 'Ouray', 'Red Mountain Pass']
+all_sites = ['Longmont', 'Bear Lake', 'Caribou', 'Cameron Pass','Berthoud Pass', 'Red River Gorge', 'Chattanooga', 'Brevard', 'St Matthews']
 for SiteName in all_sites:
     SiteID = site_df.loc[SiteName]['snotel_sitenumber']
     human_snotel_url = f'https://wcc.sc.egov.usda.gov/nwcc/site?sitenum={SiteID}'
