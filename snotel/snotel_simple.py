@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 import re
 import math
 import webbrowser
+import time
 import matplotlib as mpl
 from timezonefinder import TimezoneFinder
 import pytz
@@ -250,6 +251,55 @@ def get_new_snow_and_df(SiteName):
     new_snow_24h = get_new_snow(snotel_df)
     return new_snow_24h
 
+def get_noaa_json(url, site_name, required_properties, attempts = 3):
+    headers = {'User-Agent': 'snotel-simple (https://github.com/jonbanks87/skiing)'}
+    for attempt in range(attempts):
+        try:
+            response = requests.get(url, headers = headers, timeout = 30)
+        except requests.RequestException as error:
+            if attempt == attempts - 1:
+                raise RuntimeError(f'NOAA request failed for {site_name} at {url}: {error}') from error
+            print(f'NOAA request failed for {site_name}; retrying...')
+            time.sleep(2 ** attempt)
+            continue
+
+        if response.status_code == 429 or response.status_code >= 500:
+            if attempt == attempts - 1:
+                raise RuntimeError(
+                    f'NOAA request failed for {site_name} at {url} '
+                    f'after {attempts} attempts (HTTP {response.status_code}): {response.text[:500]}'
+                )
+            print(f'NOAA returned HTTP {response.status_code} for {site_name}; retrying...')
+            time.sleep(2 ** attempt)
+            continue
+
+        try:
+            response.raise_for_status()
+            data = response.json()
+        except (requests.RequestException, ValueError) as error:
+            raise RuntimeError(
+                f'Invalid NOAA response for {site_name} at {url} '
+                f'(HTTP {response.status_code}): {response.text[:500]}'
+            ) from error
+
+        properties = data.get('properties') if isinstance(data, dict) else None
+        if not isinstance(properties, dict):
+            if attempt < attempts - 1:
+                print(f'NOAA returned an invalid response for {site_name}; retrying...')
+                time.sleep(2 ** attempt)
+                continue
+            raise RuntimeError(
+                f'NOAA response for {site_name} at {url} did not include properties '
+                f'(HTTP {response.status_code}): {response.text[:500]}'
+            )
+        missing_properties = set(required_properties) - properties.keys()
+        if missing_properties:
+            missing = ', '.join(sorted(missing_properties))
+            raise RuntimeError(
+                f'NOAA response for {site_name} at {url} is missing properties: {missing}'
+            )
+        return data
+
 def write_web_page(site_summaries, path = 'index.html'):
     # Writes a phone friendly page showing the saved plots. Published to GitHub Pages by .github/workflows/forecast-page.yml
     updated = datetime.now().astimezone()
@@ -349,18 +399,15 @@ for SiteName in all_sites:
     forecast_url = f'https://api.weather.gov/points/{lat},{lon}'
     print('Checking NOAA forecast landing page')
     print(f'    {forecast_url}')
-    forecast_landing_data = requests.get(forecast_url)
-    # print(f'     converting to JSON')
-    forecast_landing_json = forecast_landing_data.json()
+    forecast_landing_json = get_noaa_json(
+        forecast_url, SiteName, ['forecastHourly', 'forecastGridData']
+    )
     hourly_forecast_url = forecast_landing_json['properties']['forecastHourly']
     print(f'Retrieving NOAA Forecast for {lat}, {lon}')
     print(f'      {hourly_forecast_url}')
     human_noaa_url = f'https://forecast.weather.gov/MapClick.php?lat={lat}&lon={lon}'
     print(f'      For Humans: {human_noaa_url}')
-    hourly_forecast_data = requests.get(hourly_forecast_url)
-    # print(f'     converting to json')
-    hourly_forecast_json = hourly_forecast_data.json()
-    # print('     Received NOAA data')
+    hourly_forecast_json = get_noaa_json(hourly_forecast_url, SiteName, ['periods'])
     hourly_forecast_df = pd.json_normalize(hourly_forecast_json['properties']['periods'])
     # hourly_forecast_df['startTime'] = pd.to_datetime(hourly_forecast_df['startTime']) # This just quit working
     hourly_forecast_df['startTime'] = pd.to_datetime(hourly_forecast_df['startTime'], utc = True)
@@ -371,20 +418,14 @@ for SiteName in all_sites:
 
 
     grid_data_url = forecast_landing_json['properties']['forecastGridData']
-    for attempt in range(3):
-        try:
-            print(f'Retrieving NOAA snowfall data')
-            print(f'      {grid_data_url}')
-            grid_data_data = requests.get(grid_data_url)
-            print('     converting to json')
-            grid_data_json = grid_data_data.json()
-            print('     Received snowfall and skycover data')
-            break
-        except:
-            print('Failed to retrieve NOAA grid data. Retrying...')
-            if attempt == 2:
-                raise ValueError('Failed to retrieve NOAA grid data after 3 attempts. Check your internet connection or the NOAA API status.')
-            continue
+    print('Retrieving NOAA snowfall data')
+    print(f'      {grid_data_url}')
+    grid_data_json = get_noaa_json(
+        grid_data_url,
+        SiteName,
+        ['snowfallAmount', 'quantitativePrecipitation', 'skyCover', 'probabilityOfPrecipitation'],
+    )
+    print('     Received snowfall and skycover data')
         
     snowfall_df = pd.json_normalize(grid_data_json['properties']['snowfallAmount']['values'])
     precipitation_df = pd.json_normalize(grid_data_json['properties']['quantitativePrecipitation']['values'])
