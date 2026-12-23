@@ -318,13 +318,21 @@ snotel_sites_df[['name','number']] = snotel_sites_df['site_name'].apply(lambda x
 snotel_sites_df.set_index('name', inplace= True)
 
 site_df = pd.read_csv(output_dir / 'sites.csv')
+if 'include' not in site_df.columns:
+    raise ValueError('sites.csv must have an include column with True or False for each site')
+include_values = site_df['include'].astype('string').str.strip().str.lower()
+if not include_values.isin(['true', 'false']).all():
+    raise ValueError('The include column in sites.csv must contain only True or False')
+site_df['include'] = include_values.eq('true')
 site_df[['snotel_sitename','snotel_sitenumber','state','snotel_lat','snotel_lon']] = site_df.apply(lambda x: get_nearest_snotel_site(x['name'],x['lat'],x['lon']), axis = 1)
 site_df.set_index('name', inplace = True)
 if int(site_df.index.value_counts().max()) > 1:
     raise ValueError('Duplicate Entries in sites.csv file. All names must be unique')
 
 ########### Get Snotel Data and Plot ##############
-all_sites = ['Longmont', 'Steamboat', 'Bear Lake', 'Caribou', 'Cameron Pass','Berthoud Pass', 'Red River Gorge', 'Chattanooga', 'Brevard', 'St Matthews']
+all_sites = site_df.index[site_df['include']].tolist()
+if not all_sites:
+    raise ValueError('No sites are selected in sites.csv. Set include=True for at least one site.')
 for SiteName in all_sites:
     SiteID = site_df.loc[SiteName]['snotel_sitenumber']
     human_snotel_url = f'https://wcc.sc.egov.usda.gov/nwcc/site?sitenum={SiteID}'

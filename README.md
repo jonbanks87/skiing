@@ -20,6 +20,8 @@ Wind speed is plotted with wind direction displayed as an arrow and wind magnitu
 ### Web page
 The same charts are published at https://jonbanks87.github.io/skiing/ so they can be checked from a phone. The workflow in `.github/workflows/forecast-page.yml` runs `python snotel_simple.py --no-show` every 3 hours and publishes the resulting `index.html` and images with GitHub Pages. It can also be run on demand from the repository's Actions tab.
 
+All available locations are listed in `snotel/sites.csv`. Set a site's `include` value to `True` to publish its charts, or `False` to leave it off the page. To add a location, add a row with a unique name, latitude, longitude, and `include` value. Only included sites are fetched and plotted. Commit the CSV change to `main` to publish the updated page.
+
 ### Local preview
 From the repository root, run:
 
@@ -27,4 +29,4 @@ From the repository root, run:
 python .\snotel\snotel_simple.py
 ```
 
-Or double-click `snotel/snotel_simple.bat` on Windows (Python must be on PATH). The script downloads the latest weather data, saves the page and chart images next to the script, and opens the generated page in your default browser. This displays the same charts as the website; no email is sent or email password required. To generate files without opening a browser, add `--no-show`. To generate fewer locations while adjusting charts, edit the `all_sites` list in `snotel/snotel_simple.py`.
+Or double-click `snotel/snotel_simple.bat` on Windows (Python must be on PATH). The script downloads the latest weather data, saves the page and chart images next to the script, and opens the generated page in your default browser. This displays the same charts as the website; no email is sent or email password required. To generate files without opening a browser, add `--no-show`. The sites and their publish selection come from `snotel/sites.csv`.
